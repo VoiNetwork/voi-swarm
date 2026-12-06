@@ -880,8 +880,8 @@ check_staking_accounts() {
 
     staking_endpoint="${staking_url}?owner=${account}&deleted=0"
     response=$(curl -s --max-time 5 -w "%{http_code}" "${staking_endpoint}")
-    http_code=$(echo "${response}" | awk '{print substr($0, length($0) - 2)}')
-    json_response=$(echo "${response}" | awk '{print substr($0, 1, length($0) - 3)}')
+    http_code="${response: -3}"
+    json_response="${response:0:${#response}-3}"
 
     if [[ "${http_code}" -eq 200 ]]; then
       accounts_length=$(jq '.accounts | length' <<< "${json_response}")
