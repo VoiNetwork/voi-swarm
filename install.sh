@@ -867,23 +867,43 @@ joined_network_instructions() {
 #  fi
 }
 
+## Prints the staking contracts owned by an account, as returned by the staking service.
+## Returns 1 if the service times out, returns an error, or sends something that isn't a JSON object
+## with a list of staking contracts, after a few attempts.
+get_staking_accounts() {
+  local owner=$1
+  local retries=0
+  local max_retries=3
+  local json_response
+
+  while [[ ${retries} -lt ${max_retries} ]]; do
+    # --fail gives an empty body on HTTP errors, which jq then rejects.
+    json_response=$(curl -s --fail --connect-timeout 5 --max-time 10 "${staking_url}?owner=${owner}&deleted=0")
+
+    if jq -e '.accounts | arrays | all(type == "object")' <<< "${json_response}" > /dev/null 2>&1; then
+      echo "${json_response}"
+      return 0
+    fi
+
+    ((retries++))
+    if [[ ${retries} -lt ${max_retries} ]]; then
+      sleep 2
+    fi
+  done
+
+  return 1
+}
+
 check_staking_accounts() {
   account_addresses=$(get_account_addresses)
 
   set_staking_url
 
   for account in ${account_addresses}; do
-    local staking_endpoint
-    local response
-    local http_code
     local json_response
+    local accounts_length
 
-    staking_endpoint="${staking_url}?owner=${account}&deleted=0"
-    response=$(curl -s --max-time 5 -w "%{http_code}" "${staking_endpoint}")
-    http_code=$(echo "${response}" | awk '{print substr($0, length($0) - 2)}')
-    json_response=$(echo "${response}" | awk '{print substr($0, 1, length($0) - 3)}')
-
-    if [[ "${http_code}" -eq 200 ]]; then
+    if json_response=$(get_staking_accounts "${account}"); then
       accounts_length=$(jq '.accounts | length' <<< "${json_response}")
       if [[ "${accounts_length}" -gt 0 ]]; then
         display_banner "Staking contract detected"
@@ -915,6 +935,19 @@ check_staking_accounts() {
 
           part_vote_k=$(jq -r '.part_vote_k' <<< "${staking_account}")
           part_vote_lst=$(jq -r '.part_vote_lst' <<< "${staking_account}")
+
+          # These values are used in commands and arithmetic below, so skip a contract if the
+          # staking service sends anything other than what we expect.
+          if [[ ! ${contract_id} =~ ^[0-9]+$ || ! ${contract_address} =~ ^[A-Z2-7]{58}$ \
+            || ! ${part_vote_k} =~ ^(null|[A-Za-z0-9+/]+=*)$ || ! ${part_vote_lst} =~ ^(null|[0-9]+)$ ]]; then
+            echo "Skipping a staking contract for owner ${account}, as the staking service sent details that could not be read."
+            echo ""
+            continue
+          fi
+
+          if [[ ${part_vote_lst} == "null" ]]; then
+            part_vote_lst=0
+          fi
 
           # shellcheck disable=SC2046
           participation_key_id=$(get_participation_key_id_from_vote_key "${part_vote_k}")
@@ -994,6 +1027,13 @@ check_staking_accounts() {
 
         echo "No staking contracts found for owner ${account}. To learn more visit: https://staking.voi.network"
       fi
+    else
+      display_banner "Unable to check for staking contracts"
+
+      echo "The staking service did not respond, or sent a response that could not be read, for owner ${account}."
+      echo "The rest of your setup is not affected."
+      echo ""
+      echo "If you have a staking contract, run the installer again later to check its participation key."
     fi
   done
 }
