@@ -247,11 +247,10 @@ get_current_net_round() {
   local max_retries=5
 
   while [[ $retries -lt $max_retries ]]; do
-    current_net_round=$(curl -s ${network_status_url} | jq -r '.["last-round"]' )
-    exit_code=$?
+    current_net_round=$(curl -s --max-time 20 "${network_status_url}" | jq -r '.["last-round"]' 2>/dev/null)
 
-    if [[ $exit_code -eq 0 ]] && [[ -n $current_net_round ]]; then
-      break
+    if [[ ${current_net_round} =~ ^[0-9]+$ ]]; then
+      return 0
     fi
 
     echo "Error fetching network status. Retrying in 5 seconds..."
@@ -259,17 +258,17 @@ get_current_net_round() {
     ((retries++))
   done
 
-  if [[ $retries -eq $max_retries ]]; then
-    abort "Error fetching network status after $max_retries attempts. Please check your internet connection and try again."
-  fi
+  return 1
 }
 
 get_node_status() {
-    current_node_round=$(execute_docker_command '/node/bin/goal node lastround | head -n 1')
+    # Ask the network before the local node. The other way around, a slow response lets the network
+    # move on after the local round was read, and a synced node looks like it's behind forever.
     if [[ ${network_status_url} != "" ]]; then
-      get_current_net_round
-      current_node_round=${current_node_round//[!0-9]/}
+      get_current_net_round || return 1
     fi
+    current_node_round=$(execute_docker_command '/node/bin/goal node lastround | head -n 1')
+    current_node_round=${current_node_round//[!0-9]/}
 }
 
 set_network_status_url() {
@@ -383,16 +382,23 @@ catchup_node() {
     return
   fi
 
-  get_node_status
+  while true; do
+    if ! get_node_status; then
+      echo "Unable to get the network status. Checking the sync status of the local node instead."
+      wait_for_local_sync
+      return
+    fi
 
-  while [[ ${current_node_round} -lt ${current_net_round} ]]; do
+    if [[ -n ${current_node_round} && ${current_node_round} -ge ${current_net_round} ]]; then
+      break
+    fi
+
     rounds_to_go=$((current_net_round - current_node_round))
     if [[ ${rounds_to_go} -gt 1 ]]; then
       printf "\rWaiting for catchup: %d blocks to go                     " "${rounds_to_go}"
     else
       printf "\rWaiting for catchup: One more block to go!                                           "
     fi
-    get_node_status
     sleep 5
   done
   echo ""
