@@ -884,7 +884,7 @@ get_staking_accounts() {
 
   while [[ ${retries} -lt ${max_retries} ]]; do
     # --fail gives an empty body on HTTP errors, which jq then rejects.
-    json_response=$(curl -s --fail --connect-timeout 5 --max-time 10 "${staking_url}?owner=${owner}&deleted=0")
+    json_response=$(curl -s --fail --max-time 20 "${staking_url}?owner=${owner}&deleted=0")
 
     if jq -e '.accounts | arrays | all(type == "object")' <<< "${json_response}" > /dev/null 2>&1; then
       echo "${json_response}"
